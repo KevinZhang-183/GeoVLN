@@ -570,6 +570,24 @@ def _goal_waypoint():
     return point_waypoint("G", [0.0, 4.0], radius=0.3, snap_m=1.0)
 
 
+def check_vis_overlay():
+    from geonav.loop import _draw_first_person
+
+    class _View:
+        frame_masks = []
+        frame_boxes = [((1, 1, 5, 6), "3")]
+        frame_shape = (8, 8)
+
+    mask = np.zeros((8, 8), dtype=bool)
+    mask[2:5, 2:6] = True
+    _View.frame_masks = [("chair", mask, 0.91)]
+    image = _draw_first_person(np.zeros((8, 8, 3), dtype=np.uint8), _View())
+    pixels = np.asarray(image)
+    assert tuple(pixels.shape) == (8, 8, 3)
+    assert int(pixels[3, 3].sum()) > 0
+    assert int(pixels[1, 1].max()) > 180
+
+
 def check_coarse_room_area():
     """A wall crack does not add the space behind it; an open door into an unseen room does."""
     from geonav.geom import reachable_unknown_m2
@@ -1051,6 +1069,7 @@ def main():
     check_door_choice()
     check_side_constraints()
     check_goal_stop()
+    check_vis_overlay()
     check_coarse_room_area()
     check_look_budget()
     check_explored_door()

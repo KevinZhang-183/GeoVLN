@@ -521,6 +521,8 @@ class PortalMap:
         self.step = -1
         self._next_id = 1
         self._alias = {}
+        self.frame_boxes = []
+        self.frame_shape = (0, 0)
         c = self.config
         g = np.arange(-c.behind_radius_m, c.behind_radius_m + 1e-6, c.resolution)
         gx, gz = np.meshgrid(g, g)
@@ -588,6 +590,13 @@ class PortalMap:
             self._check_traversal(self.trajectory[-1], agent_xz)
         self.trajectory.append(agent_xz)
         self._refresh_states()
+        boxes = [(portal.box, str(track_id)) for portal, track_id in labels if getattr(portal, "box", None) is not None]
+        for item in rejected:
+            portal = item["portal"]
+            if getattr(portal, "box", None) is not None:
+                boxes.append((portal.box, "x"))
+        self.frame_shape = (int(depth.shape[0]), int(depth.shape[1]))
+        self.frame_boxes = [(tuple(int(value) for value in box), name) for box, name in boxes]
         return labels
 
     def _observe(self, portal, depth_shape, pose):

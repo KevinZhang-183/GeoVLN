@@ -43,6 +43,10 @@ class World:
         self.new_traversals = []
         self.sam3_calls = 0
         self.sam3_failures = 0
+        self.frame_masks = []
+        self.frame_boxes = []
+        self.frame_shape = (0, 0)
+        self.sam3_visual = False
         self._last_sam_pose = None
         self._sam3_warned = False
         self._frontier_seq = 1
@@ -53,8 +57,12 @@ class World:
         return self.portals.grid
 
     def update(self, depth_m, pose, rgb, step, prompts):
+        self.frame_masks = []
+        self.sam3_visual = False
         before = {track.id for track in self.portals.tracks if track.traversed}
         self.portals.update(depth_m, pose, step, frame=f"{step:04d}")
+        self.frame_boxes = list(self.portals.frame_boxes)
+        self.frame_shape = self.portals.frame_shape
         if self.semantic.grid is None and self.portals.grid is not None:
             self.semantic.attach_grid(self.portals.grid)
         self.semantic.note_agent(pose)
@@ -122,6 +130,7 @@ class World:
         self._last_sam_pose = np.asarray(pose, dtype=np.float64).copy()
         self.sam3_calls += 1
         frame = f"{step:04d}"
+        drawn = []
         for item in result:
             for mask, score in zip(item["masks"], item["scores"]):
                 if mask.shape != depth_m.shape:
@@ -130,8 +139,11 @@ class World:
                             (depth_m.shape[1], depth_m.shape[0]), Image.NEAREST
                         )
                     ) > 0
+                drawn.append((item["prompt"], mask, float(score)))
                 points = mask_points(mask, depth_m, self.semantic.config)
                 self.semantic.observe_camera(item["prompt"], points, pose, score, frame)
+        self.frame_masks = drawn
+        self.sam3_visual = bool(drawn)
         self.semantic.merge_overlapping()
         self.link_doors()
 

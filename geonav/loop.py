@@ -8,7 +8,7 @@ import traceback
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from geonav._bootstrap import ROOT, ignore_hangup, install_habitat, redirect_stdio
 from geonav.episodes import episode_key, load_rows
@@ -245,8 +245,17 @@ def run_one(env, episode, row, args, client):
             print(f"  step {step:03d} {decision_reason}", flush=True)
             last_reason = decision_reason
         action_counts[action] = action_counts.get(action, 0) + 1
-        _save_vis(vis_dir, tick, rgb, world, executor, args.vis_stride, force=world.frontier_vis)
+        _save_vis(
+            vis_dir,
+            tick,
+            rgb,
+            world,
+            executor,
+            args.vis_stride,
+            force=world.frontier_vis or world.sam3_visual,
+        )
         world.frontier_vis = False
+        world.sam3_visual = False
         if env.episode_over:
             break
         observation = env.step(actions[action])
@@ -463,18 +472,57 @@ def _depth_meters(depth, depth_max=10.0):
     return depth
 
 
+_MASK_COLORS = (
+    (255, 80, 80),
+    (80, 220, 90),
+    (80, 160, 255),
+    (255, 200, 40),
+    (200, 90, 255),
+)
+
+
 def _save_vis(vis_dir, step, rgb, world, executor, stride, force):
     if not force and step % max(1, stride) != 0:
         return
     rendered = world.render(executor.path, executor.waypoint)
     if rendered is None:
         return
-    left = Image.fromarray(_rgb({"rgb": rgb})).convert("RGB").resize((640, 480))
+    left = _draw_first_person(_rgb({"rgb": rgb}), world).resize((640, 480))
     right = rendered.convert("RGB").resize((640, 480))
     canvas = Image.new("RGB", (1280, 480))
     canvas.paste(left, (0, 0))
     canvas.paste(right, (640, 0))
     canvas.save(vis_dir / f"{step:04d}.jpg", quality=90)
+
+
+def _draw_first_person(rgb, world):
+    """RGB with this frame's SAM3 masks and detected door boxes."""
+    image = Image.fromarray(np.asarray(rgb)).convert("RGBA")
+    width, height = image.size
+    overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    for index, (prompt, mask, score) in enumerate(getattr(world, "frame_masks", None) or []):
+        mask = np.asarray(mask, dtype=bool)
+        if mask.shape[:2] != (height, width):
+            mask = np.array(Image.fromarray((mask.astype(np.uint8) * 255)).resize((width, height), Image.NEAREST)) > 0
+        if not mask.any():
+            continue
+        color = _MASK_COLORS[index % len(_MASK_COLORS)]
+        layer = np.zeros((height, width, 4), dtype=np.uint8)
+        layer[mask] = (*color, 120)
+        overlay = Image.alpha_composite(overlay, Image.fromarray(layer))
+        ys, xs = np.nonzero(mask)
+        draw = ImageDraw.Draw(overlay)
+        draw.text((int(xs.min()), max(0, int(ys.min()) - 12)), f"{prompt} {score:.2f}", fill=color + (255,))
+    src_h, src_w = getattr(world, "frame_shape", (height, width)) or (height, width)
+    scale_x = width / max(int(src_w), 1)
+    scale_y = height / max(int(src_h), 1)
+    draw = ImageDraw.Draw(overlay)
+    for box, label in getattr(world, "frame_boxes", None) or []:
+        x0, y0, x1, y1 = box
+        rect = (x0 * scale_x, y0 * scale_y, x1 * scale_x, y1 * scale_y)
+        draw.rectangle(rect, outline=(255, 220, 0, 255), width=3)
+        draw.text((rect[0] + 4, rect[1] + 4), str(label), fill=(255, 220, 0, 255))
+    return Image.alpha_composite(image, overlay).convert("RGB")
 
 
 def _plain(metrics):

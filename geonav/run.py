@@ -44,8 +44,8 @@ def main():
     parser.add_argument("--limit", type=int, default=0, help="只跑解析列表里的前 N 条，0 表示全部")
     parser.add_argument("--max-steps", type=int, default=500)
     parser.add_argument("--gpu", type=int, default=0)
-    parser.add_argument("--vis-stride", type=int, default=10)
-    parser.add_argument("--vis-fps", type=int, default=5, help="vis_<轨迹编号>_<模式>.mp4 的帧率，画面来自 vis 里已经按 vis-stride 抽过的帧")
+    parser.add_argument("--vis-stride", type=int, default=4, help="每隔多少个仿真步保存一帧。一步是 0.25 米或 15 度")
+    parser.add_argument("--vis-fps", type=int, default=5, help="vis_<轨迹编号>_<模式>.mp4 的播放帧率")
     parser.add_argument(
         "--vis-video",
         type=Path,
