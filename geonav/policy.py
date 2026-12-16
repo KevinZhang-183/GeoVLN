@@ -11,7 +11,7 @@ install()
 from parse_instructions import _landmark, _place_only  # noqa: E402
 from portal_map import NOT_A_DOOR, _agent_axes  # noqa: E402
 
-from geonav.geom import bearing_deg, plan, unknown_beyond  # noqa: E402
+from geonav.geom import bearing_deg, plan, reachable_unknown_m2, unknown_beyond  # noqa: E402
 from geonav.waypoints import Waypoint, landmark_waypoint, point_waypoint, portal_waypoint, stand_point  # noqa: E402
 from geonav.world import _is_door  # noqa: E402
 
@@ -21,6 +21,8 @@ TURNS = {
     "turn_around": ("turn_left", 12),
 }
 APPROACH_LOOK_M = 2.0
+# A full spin is worth it when the far side still hides about one room.
+LOOK_UNKNOWN_M2 = 3.0
 TURN_NAMES = set(TURNS)
 # The final landmark ends the episode, so one or two flickering masks are not enough.
 FINAL_HITS = 3
@@ -220,7 +222,48 @@ class Policy:
         agent = np.asarray(pose, dtype=np.float64)[[0, 2], 3]
         if float(np.hypot(agent[0] - center[0], agent[1] - center[1])) > APPROACH_LOOK_M:
             return False
-        return not _near_look(self.looks, center, APPROACH_LOOK_M)
+        if _near_look(self.looks, center, APPROACH_LOOK_M):
+            return False
+        if track is None:
+            return True
+        normal = np.asarray(track.normal, dtype=np.float64)
+        toward_agent = 1.0 if float((agent - center) @ normal) > 0.0 else -1.0
+        return self.room_needs_look(world, track, -toward_agent * normal)
+
+    def room_needs_look(self, world, track, outward):
+        """True when a spin can still reveal an unconfirmed object or a room-sized unknown."""
+        if self._object_unconfirmed(world):
+            return True
+        width = float(getattr(track, "width", 0.0) or 0.8)
+        area = reachable_unknown_m2(
+            getattr(world, "grid", None),
+            np.asarray(track.center, dtype=np.float64),
+            outward,
+            width / 2.0,
+        )
+        self.look_unknown_m2 = area
+        return area >= LOOK_UNKNOWN_M2
+
+    def _object_unconfirmed(self, world):
+        """Current object or the final landmark still has fewer than two sightings."""
+        semantic = getattr(world, "semantic", None)
+        if self.mode != "landmark" or semantic is None:
+            return False
+        need = semantic.config.confirm_hits
+        phrases = []
+        current = self._current()
+        if current is not None:
+            phrases.append(current.get("landmark") or "")
+        if self.steps:
+            phrases.append(self.steps[-1].get("landmark") or "")
+        for text in phrases:
+            name = _landmark(text)
+            if not name or _place_only(name) or _is_door(name):
+                continue
+            labels = _labels(name)
+            if not any(item.hits >= need and item.label in labels for item in semantic.instances):
+                return True
+        return False
 
     def note_reached(self, waypoint):
         self.arrived_name = None if waypoint is None else waypoint.name

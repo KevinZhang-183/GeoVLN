@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import copy
 import json
+import traceback
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
-from geonav._bootstrap import ROOT, install_habitat, redirect_stdio
+from geonav._bootstrap import ROOT, ignore_hangup, install_habitat, redirect_stdio
 from geonav.episodes import episode_key, load_rows
 from geonav.executor import Executor
 from geonav.policy import Policy
@@ -62,6 +63,30 @@ def entry_look_skipped(look_kind, look_xz, anchor_xz):
     return look_kind == "entry" and look_covers_entry(look_xz, anchor_xz)
 
 
+def _crossed_portal(world, agent_xz, portal_ids):
+    """The newly crossed doorway closest to the agent."""
+    best_id, best_dist = None, None
+    for portal_id in portal_ids:
+        track = world.portals.track(portal_id)
+        if track is None:
+            continue
+        dist = float(np.hypot(track.center[0] - agent_xz[0], track.center[1] - agent_xz[1]))
+        if best_dist is None or dist < best_dist:
+            best_id, best_dist = portal_id, dist
+    return best_id
+
+
+def _entry_room_seen(policy, world, portal_id, outward):
+    """True when the room beyond this door is already known and its objects are confirmed."""
+    track = world.portals.track(portal_id) if portal_id is not None else None
+    if track is None or outward is None or policy.room_needs_look(world, track, outward):
+        return False
+    area = getattr(policy, "look_unknown_m2", None)
+    shown = "n/a" if area is None else f"{area:.1f}"
+    print(f"  进门环视跳过，门后可到未知 {shown} m²", flush=True)
+    return True
+
+
 def run_episodes(args):
     redirect_stdio(Path(args.output) / "run.log")
     rows = load_rows(args.parsed)
@@ -70,6 +95,7 @@ def run_episodes(args):
     by_key = {episode_key(row["scene_id"], row["episode_id"]): row for row in rows}
     install_habitat()
     env = _make_env(args, sorted({key[0] for key in by_key}))
+    ignore_hangup()
     try:
         found = {}
         for episode in env.episodes:
@@ -87,7 +113,12 @@ def run_episodes(args):
         for index, key in enumerate(ordered, start=1):
             row = by_key[key]
             print(f"[{index}/{len(ordered)}] {key[0]} {key[1]} mode={args.mode}", flush=True)
-            result = run_one(env, found[key], row, args, client)
+            try:
+                result = run_one(env, found[key], row, args, client)
+            except Exception:
+                traceback.print_exc()
+                print(f"  [{index}/{len(ordered)}] 这一条中断了，继续下一条", flush=True)
+                continue
             summary.append(result)
             print(
                 f"  steps={result['steps']} env_steps={result.get('env_steps')} stop={result['stop_reason']} "
@@ -136,6 +167,7 @@ def run_one(env, episode, row, args, client):
     spin_done = False
     entry_look_at = None
     entry_forward = None
+    entry_portal_id = None
     entry_nudges = 0
     look_at = None
     look_kind = "opening" if spin_left else ""
@@ -156,6 +188,7 @@ def run_one(env, episode, row, args, client):
         if world.new_traversals and mode != "goal" and not args.no_look:
             entry_look_at = agent_xz.copy()
             entry_forward = np.asarray(_agent_axes(pose)[0], dtype=np.float64).copy()
+            entry_portal_id = _crossed_portal(world, agent_xz, world.new_traversals)
             entry_nudges = 0
             policy.allow_look = True
         if spin_done:
@@ -166,6 +199,9 @@ def run_one(env, episode, row, args, client):
         if entry_look_at is not None and spin_left == 0 and entry_look_due(entry_look_at, entry_forward, agent_xz):
             # A look before the door does not replace the survey of the room beyond it.
             if entry_look_skipped(look_kind, look_at, entry_look_at):
+                entry_look_at = None
+                policy.allow_look = False
+            elif _entry_room_seen(policy, world, entry_portal_id, entry_forward):
                 entry_look_at = None
                 policy.allow_look = False
             else:

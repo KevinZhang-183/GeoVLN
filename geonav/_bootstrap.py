@@ -3,6 +3,7 @@
 import errno
 import io
 import os
+import queue
 import signal
 import sys
 import threading
@@ -12,6 +13,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 RESULT_DIR = Path("/root/data1/StreamVLN/results/geonav_r2r_100")
 _WRITE_LOCK = threading.RLock()
+_TERM_QUEUE = queue.Queue(maxsize=256)
+_TERM_LOCK = threading.Lock()
+_TERM_STARTED = False
+_DEAD_TERMINALS = set()
 _AGAIN = {errno.EAGAIN}
 if hasattr(errno, "EWOULDBLOCK"):
     _AGAIN.add(errno.EWOULDBLOCK)
@@ -29,34 +34,16 @@ class _Tee(io.TextIOBase):
     def write(self, text):
         if not isinstance(text, str):
             text = str(text)
+        ignore_hangup()
         with _WRITE_LOCK:
             self._log.write(text)
             self._log.flush()
-            self._emit(text.encode("utf-8", errors="replace"))
+        _emit_terminal(self._terminal, text.encode("utf-8", errors="replace"))
         return len(text)
 
     def flush(self):
         with _WRITE_LOCK:
             self._log.flush()
-
-    def _emit(self, data):
-        if not self._alive or not data:
-            return
-        view = memoryview(data)
-        while len(view):
-            try:
-                written = os.write(self._terminal, view)
-            except BlockingIOError:
-                return
-            except OSError as exc:
-                if exc.errno in _AGAIN:
-                    return
-                self._alive = False
-                return
-            if written <= 0:
-                self._alive = False
-                return
-            view = view[written:]
 
     def fileno(self):
         return self._log.fileno()
@@ -95,18 +82,92 @@ def _save_terminal(stream, fallback):
         return None
 
 
-def redirect_stdio(path):
-    """Copy stdout and stderr to a file and to the terminal.
+def ignore_hangup():
+    """Keep a closed web terminal from killing the process on the next write."""
+    for name in ("SIGHUP", "SIGPIPE"):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            signal.signal(sig, signal.SIG_IGN)
+        except (OSError, ValueError, AttributeError):
+            pass
 
-    The terminal copy does not wait. When the remote IDE stops reading, that
-    write is dropped and the process keeps running. The file keeps the full
-    text. Hangup does not kill the process.
+
+def _block_sigpipe():
+    ignore_hangup()
+    if not hasattr(signal, "SIGPIPE") or not hasattr(signal, "pthread_sigmask"):
+        return
+    try:
+        signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGPIPE])
+    except (OSError, ValueError):
+        pass
+
+
+def _terminal_worker():
+    """Only this thread touches the web terminal, so a full pipe cannot stall the run."""
+    _block_sigpipe()
+    while True:
+        item = _TERM_QUEUE.get()
+        if item is None:
+            return
+        fd, payload = item
+        if fd in _DEAD_TERMINALS:
+            continue
+        view = memoryview(payload)
+        while len(view):
+            try:
+                written = os.write(fd, view)
+            except BlockingIOError:
+                break
+            except OSError as exc:
+                if exc.errno not in _AGAIN:
+                    _DEAD_TERMINALS.add(fd)
+                break
+            if written <= 0:
+                _DEAD_TERMINALS.add(fd)
+                break
+            view = view[written:]
+
+
+def _ensure_terminal_worker():
+    global _TERM_STARTED
+    with _TERM_LOCK:
+        if _TERM_STARTED:
+            return
+        threading.Thread(target=_terminal_worker, name="terminal-log", daemon=True).start()
+        _TERM_STARTED = True
+
+
+def _emit_terminal(fd, data):
+    if fd is None or not data or fd in _DEAD_TERMINALS:
+        return
+    try:
+        _TERM_QUEUE.put_nowait((fd, bytes(data)))
+    except queue.Full:
+        return
+
+
+def _leave_web_session():
+    """Leave the page's process group. Closing the tab then signals the shell, not us."""
+    if not hasattr(os, "setsid"):
+        return
+    try:
+        os.setsid()
+    except OSError:
+        pass
+
+
+def redirect_stdio(path):
+    """Copy stdout and stderr to a file, and a droppable copy to the terminal.
+
+    The navigation thread only appends to the file. A full or closed web
+    terminal cannot block it. Hangup and a broken pipe do not kill the process.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    hangup = getattr(signal, "SIGHUP", None)
-    if hangup is not None:
-        signal.signal(hangup, signal.SIG_IGN)
+    ignore_hangup()
+    _leave_web_session()
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.flush()
@@ -146,6 +207,7 @@ def redirect_stdio(path):
             reconfigure(line_buffering=True)
         except (OSError, ValueError):
             pass
+    _ensure_terminal_worker()
     sys.stdout = _Tee(sys.stdout, term_out)
     sys.stderr = _Tee(sys.stderr, term_err)
     print(time.strftime("%Y-%m-%d %H:%M:%S"), f"日志写到 {path}  pid={os.getpid()}", flush=True)

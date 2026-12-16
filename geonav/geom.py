@@ -248,6 +248,75 @@ def planner_grid(grid, inflate_m=INFLATE_M, coarse_m=0.2):
     return labels, np.asarray(grid.origin, dtype=np.float64), grid.res * step
 
 
+def reachable_unknown_m2(grid, center, outward, half_width, radius_m=FRONTIER_GAIN_M):
+    """Unknown square meters reached from a doorway on the coarse planner grid.
+
+    The flood crosses free cells and stops at occupied ones. A crack narrower
+    than one coarse cell stays walled off, while the room beyond an open door
+    stays connected. ``outward`` points into the side being measured.
+    """
+    built = planner_grid(grid)
+    if built is None:
+        return 0.0
+    labels, origin, cell_m = built
+    normal = np.asarray(outward, dtype=np.float64)
+    norm = float(np.linalg.norm(normal))
+    if norm < 1e-9:
+        return 0.0
+    normal = normal / norm
+    across = np.array([-normal[1], normal[0]])
+    center = np.asarray(center, dtype=np.float64)
+    half = max(float(half_width), cell_m)
+    # Seeds sit on the doorway itself. Starting them past the frame would count
+    # the space behind a wall even when the coarse cell has already closed the crack.
+    count = max(3, int(round(2.0 * half / cell_m)) + 1)
+    offsets = np.linspace(-half, half, count)
+    seeds_xz = np.array([center + across * offset for offset in offsets])
+    rows, cols, ok = _coarse_cells(seeds_xz, origin, cell_m, labels.shape)
+    rows, cols = rows[ok], cols[ok]
+    if rows.size == 0:
+        return 0.0
+    open_seed = labels[rows, cols] != 2
+    rows, cols = rows[open_seed], cols[open_seed]
+    if rows.size == 0:
+        return 0.0
+    door_row, door_col, door_ok = _coarse_cells(center[None, :], origin, cell_m, labels.shape)
+    if not bool(door_ok[0]):
+        return 0.0
+    row0, col0 = int(door_row[0]), int(door_col[0])
+    reach = int(math.ceil(radius_m / cell_m))
+    row_slice = slice(max(0, row0 - reach), min(labels.shape[0], row0 + reach + 1))
+    col_slice = slice(max(0, col0 - reach), min(labels.shape[1], col0 + reach + 1))
+    window = labels[row_slice, col_slice]
+    components, _ = ndimage.label(window != 2, structure=np.ones((3, 3), dtype=bool))
+    seeded = set()
+    for row, col in zip(rows, cols):
+        local_row = row - row_slice.start
+        local_col = col - col_slice.start
+        if 0 <= local_row < components.shape[0] and 0 <= local_col < components.shape[1]:
+            label = int(components[local_row, local_col])
+            if label:
+                seeded.add(label)
+    if not seeded:
+        return 0.0
+    grow_row, grow_col = np.ogrid[row_slice.start:row_slice.stop, col_slice.start:col_slice.stop]
+    xs = origin[0] + (grow_col + 0.5) * cell_m
+    zs = origin[1] + (grow_row + 0.5) * cell_m
+    ahead = (xs - center[0]) * normal[0] + (zs - center[1]) * normal[1] > 0.0
+    disk = (grow_row - row0) ** 2 + (grow_col - col0) ** 2 <= reach * reach
+    reached = np.isin(components, list(seeded)) & disk & ahead & (window == 0)
+    return float(reached.sum()) * cell_m * cell_m
+
+
+def _coarse_cells(points_xz, origin, cell_m, shape):
+    pts = np.atleast_2d(np.asarray(points_xz, dtype=np.float64))
+    cols = np.floor((pts[:, 0] - origin[0]) / cell_m).astype(np.int64)
+    rows = np.floor((pts[:, 1] - origin[1]) / cell_m).astype(np.int64)
+    height, width = shape
+    ok = (rows >= 0) & (rows < height) & (cols >= 0) & (cols < width)
+    return rows, cols, ok
+
+
 def planner_codes(grid, points_xz, inflate_m=INFLATE_M, coarse_m=0.2):
     """Classify world ``(x, z)`` points on the grid A* searches."""
     pts = np.atleast_2d(np.asarray(points_xz, dtype=np.float64))

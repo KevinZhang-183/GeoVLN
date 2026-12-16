@@ -16,6 +16,7 @@ class Sam3Client:
     def __init__(self, url="http://127.0.0.1:8001", timeout=180):
         self.url = url.rstrip("/")
         self.timeout = timeout
+        self.last_error = ""
 
     def healthy(self):
         try:
@@ -38,9 +39,19 @@ class Sam3Client:
             "image": base64.b64encode(buffer.getvalue()).decode("ascii"),
             "prompts": list(prompts),
         }
+        self.last_error = ""
         try:
             body = self._post("/segment", payload)
-        except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", errors="replace")[:300]
+            except (OSError, UnicodeError):
+                detail = ""
+            self.last_error = f"HTTP {exc.code} {detail}".strip()
+            return None
+        except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            self.last_error = str(exc)
             return None
         results = []
         for item in body.get("results") or []:

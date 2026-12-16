@@ -115,7 +115,8 @@ class World:
         if result is None:
             self.sam3_failures += 1
             if not self._sam3_warned:
-                print("SAM3 request failed; the map keeps running without new landmarks", flush=True)
+                detail = getattr(self.sam3, "last_error", "") or "no detail"
+                print(f"SAM3 request failed ({detail}); the map keeps running without new landmarks", flush=True)
                 self._sam3_warned = True
             return
         self._last_sam_pose = np.asarray(pose, dtype=np.float64).copy()

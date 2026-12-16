@@ -11,11 +11,14 @@ import argparse
 import base64
 import io
 import json
+import socket
 import sys
+import threading
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from geonav._bootstrap import RESULT_DIR, install, redirect_stdio
+from geonav._bootstrap import RESULT_DIR, ignore_hangup, install, redirect_stdio
 
 install()
 
@@ -61,10 +64,28 @@ def _segment(processor, image, prompts, min_score, limit):
     return results
 
 
+def _release_cuda():
+    try:
+        import torch
+    except ImportError:
+        return
+    try:
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        return
+
+
 def serve(processor, host, port, min_score, limit, log_path):
     from PIL import Image
 
+    infer_lock = threading.Lock()
+
     class Handler(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup()
+            self.request.settimeout(180)
+
         def do_GET(self):
             if self.path.split("?", 1)[0] != "/health":
                 self._send(404, {"ok": False})
@@ -72,19 +93,30 @@ def serve(processor, host, port, min_score, limit, log_path):
             self._send(200, {"ok": True})
 
         def do_POST(self):
+            ignore_hangup()
             if self.path.split("?", 1)[0] != "/segment":
                 self._send(404, {"error": "not found"})
                 return
-            try:
-                length = int(self.headers.get("Content-Length", "0"))
-                body = json.loads(self.rfile.read(length).decode("utf-8"))
-                image = Image.open(io.BytesIO(base64.b64decode(body["image"]))).convert("RGB")
-                prompts = [str(item) for item in body.get("prompts") or [] if str(item).strip()]
-                results = _segment(processor, image, prompts, min_score, limit)
-            except Exception as exc:  # noqa: BLE001 - report the failure to the client
-                self._send(500, {"error": str(exc)})
+            # A timed-out client can already be running a forward pass. A second
+            # one on the same GPU context comes back as a 500 and then sticks.
+            if not infer_lock.acquire(blocking=False):
+                self._send(503, {"error": "busy"})
                 return
-            self._send(200, {"results": results})
+            try:
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    body = json.loads(self.rfile.read(length).decode("utf-8"))
+                    image = Image.open(io.BytesIO(base64.b64decode(body["image"]))).convert("RGB")
+                    prompts = [str(item) for item in body.get("prompts") or [] if str(item).strip()]
+                    results = _segment(processor, image, prompts, min_score, limit)
+                except Exception as exc:  # noqa: BLE001 - report the failure to the client
+                    traceback.print_exc()
+                    _release_cuda()
+                    self._send(500, {"error": str(exc)})
+                    return
+                self._send(200, {"results": results})
+            finally:
+                infer_lock.release()
 
         def log_message(self, fmt, *args):
             sys.stderr.write("%s\n" % (fmt % args))
@@ -99,7 +131,7 @@ def serve(processor, host, port, min_score, limit, log_path):
                 self.end_headers()
                 self.wfile.write(raw)
                 self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, socket.timeout):
                 self.close_connection = True
 
     server = ThreadingHTTPServer((host, port), Handler)

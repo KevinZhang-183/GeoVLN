@@ -570,6 +570,56 @@ def _goal_waypoint():
     return point_waypoint("G", [0.0, 4.0], radius=0.3, snap_m=1.0)
 
 
+def check_coarse_room_area():
+    """A wall crack does not add the space behind it; an open door into an unseen room does."""
+    from geonav.geom import reachable_unknown_m2
+    from geonav.policy import LOOK_UNKNOWN_M2
+
+    config = MapConfig()
+    config.resolution = 0.05
+    config.size_m = 8.0
+    grid = OccupancyGrid(np.array([0.0, 0.0]), config)
+    rows, cols, _ = grid.cells(np.array([[0.0, 0.0]]))
+    wall_col = int(cols[0])
+    crack_row = int(rows[0])
+    grid.logodds[:, :wall_col] = config.free_logodds - 0.5
+    grid.logodds[:, wall_col] = config.occupied_logodds + 2.0
+    grid.logodds[crack_row, wall_col] = 0.0
+    leaked = reachable_unknown_m2(grid, np.array([0.0, 0.0]), np.array([1.0, 0.0]), 0.4)
+    assert leaked < LOOK_UNKNOWN_M2, leaked
+
+    grid.logodds[:, wall_col] = config.occupied_logodds + 2.0
+    grid.logodds[crack_row - 10:crack_row + 10, wall_col] = config.free_logodds - 0.5
+    opened = reachable_unknown_m2(grid, np.array([0.0, 0.0]), np.array([1.0, 0.0]), 0.5)
+    assert opened >= LOOK_UNKNOWN_M2, opened
+
+    grid.logodds[:, wall_col + 1:] = config.free_logodds - 0.5
+    seen = reachable_unknown_m2(grid, np.array([0.0, 0.0]), np.array([1.0, 0.0]), 0.5)
+    assert seen < LOOK_UNKNOWN_M2, seen
+
+    world = _FakeWorld(grid)
+    door = _Track(4, [0.0, 0.0], [1.0, 0.0], "confirmed")
+    door.width = 1.0
+    world.portals.tracks.append(door)
+    world.active_portals = lambda: [door]
+    parsed = {
+        "end_landmark": "lamp",
+        "subtasks": [{"id": 1, "action": "go_to", "landmark": "chair", "near": "", "side": ""}],
+    }
+    pose = pose_at(-1.0, 0.0, (1.0, 0.0))
+    confirmed = Policy("landmark", parsed, None, allow_look=True)
+    for index, (label, point) in enumerate((("chair", [-1.2, 0.2]), ("lamp", [-1.2, -0.2]))):
+        item = Instance(index + 1, label, point, 0.2, 0.9, "0001")
+        item.hits = 2
+        world.semantic.instances.append(item)
+    assert confirmed.decide(world, pose, 0).kind == "waypoint"
+    bare = _FakeWorld(grid)
+    bare.portals.tracks.append(door)
+    bare.active_portals = lambda: [door]
+    missing = Policy("landmark", parsed, None, allow_look=True)
+    assert missing.decide(bare, pose, 0).kind == "look"
+
+
 def check_look_budget():
     from geonav.loop import ENTRY_LOOK_M, LOOK_TURNS, budget_step, entry_look_due, look_covers_entry
 
@@ -1001,6 +1051,7 @@ def main():
     check_door_choice()
     check_side_constraints()
     check_goal_stop()
+    check_coarse_room_area()
     check_look_budget()
     check_explored_door()
     check_landmark_placement()
