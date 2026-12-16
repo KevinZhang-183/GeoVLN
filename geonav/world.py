@@ -48,7 +48,6 @@ class World:
         self.frame_shape = (0, 0)
         self.sam3_visual = False
         self._last_sam_pose = None
-        self._sam3_warned = False
         self._frontier_seq = 1
         self._node_seq = 1
 
@@ -122,10 +121,11 @@ class World:
         result = self.sam3.segment(rgb, prompts)
         if result is None:
             self.sam3_failures += 1
-            if not self._sam3_warned:
-                detail = getattr(self.sam3, "last_error", "") or "no detail"
-                print(f"SAM3 request failed ({detail}); the map keeps running without new landmarks", flush=True)
-                self._sam3_warned = True
+            # A failed call still counts as the sample at this pose. Retrying on
+            # every following step turns one 180s timeout into a stall.
+            self._last_sam_pose = np.asarray(pose, dtype=np.float64).copy()
+            detail = getattr(self.sam3, "last_error", "") or "no detail"
+            print(f"SAM3 request failed ({detail}); the map keeps running without new landmarks", flush=True)
             return
         self._last_sam_pose = np.asarray(pose, dtype=np.float64).copy()
         self.sam3_calls += 1

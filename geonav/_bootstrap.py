@@ -30,20 +30,31 @@ class _Tee(io.TextIOBase):
         self._log = log_stream
         self._terminal = terminal_fd
         self._alive = terminal_fd is not None
+        self._pending = ""
 
     def write(self, text):
         if not isinstance(text, str):
             text = str(text)
         ignore_hangup()
         with _WRITE_LOCK:
-            self._log.write(text)
-            self._log.flush()
-        _emit_terminal(self._terminal, text.encode("utf-8", errors="replace"))
+            self._pending += text
+            ready, self._pending = _complete_lines(self._pending, final=False)
+            self._write_ready(ready)
         return len(text)
 
     def flush(self):
         with _WRITE_LOCK:
+            ready, self._pending = _complete_lines(self._pending, final=True)
+            self._write_ready(ready)
             self._log.flush()
+
+    def _write_ready(self, lines):
+        if not lines:
+            return
+        stamped = "".join(f"[{time.strftime('%H:%M:%S')}] {line}\n" for line in lines)
+        self._log.write(stamped)
+        self._log.flush()
+        _emit_terminal(self._terminal, stamped.encode("utf-8", errors="replace"))
 
     def fileno(self):
         return self._log.fileno()
@@ -69,6 +80,20 @@ class _Tee(io.TextIOBase):
     @property
     def errors(self):
         return "replace"
+
+
+def _complete_lines(pending, final):
+    """Split buffered text into finished lines. A last partial line waits unless flushing."""
+    if not pending:
+        return [], ""
+    if "\n" not in pending:
+        return ([pending], "") if final else ([], pending)
+    parts = pending.split("\n")
+    tail = parts.pop()
+    if final and tail:
+        parts.append(tail)
+        tail = ""
+    return parts, tail
 
 
 def _save_terminal(stream, fallback):
