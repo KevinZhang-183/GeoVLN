@@ -1191,7 +1191,32 @@ class PortalMap:
             ))
         return [line for _, line in sorted(rows, key=lambda item: item[0])]
 
-    def render(self, egocentric=True, view_m=None, px=None, overlay=None, codes_of=None):
+    def _view_extent(self, agent, include):
+        """Center and width, in meters, of the allocentric render.
+
+        Known cells set the frame. ``include`` pulls in extra world points, such
+        as a goal that was never walked to, with the same two-meter margin.
+        """
+        bounds = self.grid.known_bounds()
+        extra = []
+        for point in include or []:
+            if point is None:
+                continue
+            arr = np.asarray(point, dtype=np.float64).reshape(-1)
+            if arr.size >= 2 and np.all(np.isfinite(arr[:2])):
+                extra.append(arr[:2])
+        if bounds is None and not extra:
+            return np.asarray(agent, dtype=np.float64), self.config.view_m
+        samples = []
+        if bounds is not None:
+            samples.extend(bounds)
+        samples.extend(extra)
+        stacked = np.vstack(samples)
+        lo = stacked.min(axis=0)
+        hi = stacked.max(axis=0)
+        return (lo + hi) / 2.0, max(float(np.max(hi - lo)) + 2.0, 4.0)
+
+    def render(self, egocentric=True, view_m=None, px=None, overlay=None, codes_of=None, include=None):
         """Top-down RGB view. Egocentric keeps the agent at the center facing up.
 
         ``overlay(draw, to_px)`` can add marks in the same pixel frame. ``to_px``
@@ -1206,14 +1231,8 @@ class PortalMap:
             view_m = view_m or c.view_m
         else:
             fwd, right = np.array([0.0, -1.0]), np.array([1.0, 0.0])
-            bounds = self.grid.known_bounds()
-            if bounds is None:
-                center, extent = agent, c.view_m
-            else:
-                lo, hi = bounds
-                center = (lo + hi) / 2.0
-                extent = float(max(hi - lo)) + 2.0
-            view_m = view_m or max(extent, 4.0)
+            center, extent = self._view_extent(agent, include)
+            view_m = view_m or extent
         scale = view_m / px
 
         grid = (np.arange(px) + 0.5 - px / 2.0) * scale

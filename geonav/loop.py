@@ -153,6 +153,7 @@ def run_one(env, episode, row, args, client):
         mode = "explore"
     policy = Policy(mode, parsed, goal, allow_look=not args.no_look)
     world = World(sam3=client)
+    world.mark_goal = goal
     executor = Executor()
     scene, episode_id = episode_key(episode.scene_id, episode.episode_id)
     out_dir = Path(args.output) / args.mode / f"{scene}_{episode_id}"
@@ -180,6 +181,7 @@ def run_one(env, episode, row, args, client):
         agent_xz = np.asarray(pose, dtype=np.float64)[[0, 2], 3]
         if start_xz is None:
             start_xz = agent_xz.copy()
+            world.mark_start = start_xz
         rgb = _rgb(observation)
         depth = _depth_meters(observation["depth"])
         world.update(depth, pose, rgb, tick, policy.prompts())
@@ -299,7 +301,7 @@ def run_one(env, episode, row, args, client):
     }
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "episode.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    final = world.render(executor.path, executor.waypoint)
+    final = world.render(executor.path, executor.waypoint, start=start_xz, goal=goal)
     if final is not None:
         final.save(out_dir / f"map_{episode_id}_{mode}.jpg")
     coarse = world.render(
@@ -307,6 +309,8 @@ def run_one(env, episode, row, args, client):
         executor.waypoint,
         coarse=True,
         inflate_m=executor.inflate_m,
+        start=start_xz,
+        goal=goal,
     )
     if coarse is not None:
         coarse.save(out_dir / f"map_coarse_{episode_id}_{mode}.jpg")

@@ -16,6 +16,9 @@ from semantic_map import SemanticConfig, SemanticMap, mask_points, pose_separate
 from geonav.geom import INFLATE_M, frontiers as find_frontiers, planner_codes  # noqa: E402
 
 DOOR_WORDS = {"door", "doors", "doorway", "doorways", "arch", "archway"}
+MARK_M = 0.5
+START_COLOR = (30, 90, 230)
+GOAL_COLOR = (220, 30, 30)
 
 
 class Marker:
@@ -47,6 +50,8 @@ class World:
         self.frame_boxes = []
         self.frame_shape = (0, 0)
         self.sam3_visual = False
+        self.mark_start = None
+        self.mark_goal = None
         self._last_sam_pose = None
         self._frontier_seq = 1
         self._node_seq = 1
@@ -92,7 +97,7 @@ class World:
                     best, best_dist = track, dist
             instance.portal_id = None if best is None else best.id
 
-    def render(self, path=None, waypoint=None, coarse=False, inflate_m=INFLATE_M, coarse_m=0.2):
+    def render(self, path=None, waypoint=None, coarse=False, inflate_m=INFLATE_M, coarse_m=0.2, start=None, goal=None):
         if self.portals.pose is None or self.portals.grid is None:
             return None
         codes_of = None
@@ -102,11 +107,14 @@ class World:
             def codes_of(points, grid=grid, inflate_m=inflate_m, coarse_m=coarse_m):
                 return planner_codes(grid, points, inflate_m, coarse_m)
 
+        start_xz = _mark_xz(self.mark_start if start is None else start)
+        goal_xz = _mark_xz(self.mark_goal if goal is None else goal)
         image = self.portals.render(
             egocentric=False,
             px=640,
             codes_of=codes_of,
-            overlay=lambda draw, to_px: _overlay(draw, to_px, self, path, waypoint),
+            include=[point for point in (start_xz, goal_xz) if point is not None],
+            overlay=lambda draw, to_px: _overlay(draw, to_px, self, path, waypoint, start_xz, goal_xz),
         )
         return image
 
@@ -206,7 +214,26 @@ def _on_obstacle(world, x, z):
     return int(grid.codes(point)[0]) == 2
 
 
-def _overlay(draw, to_px, world, path, waypoint):
+def _mark_xz(point):
+    """Ground ``(x, z)`` of a 2D point or a Habitat ``(x, y, z)`` position."""
+    if point is None:
+        return None
+    arr = np.asarray(point, dtype=np.float64).reshape(-1)
+    if arr.size < 2 or not np.all(np.isfinite(arr)):
+        return None
+    return arr[[0, 2]] if arr.size >= 3 else arr[:2]
+
+
+def _filled_square(draw, to_px, xz, color, side_m=MARK_M):
+    if xz is None:
+        return
+    half = side_m / 2.0
+    x0, y0 = to_px([xz[0] - half, xz[1] - half])
+    x1, y1 = to_px([xz[0] + half, xz[1] + half])
+    draw.rectangle((min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)), fill=color)
+
+
+def _overlay(draw, to_px, world, path, waypoint, start=None, goal=None):
     if path and len(path) > 1:
         draw.line([to_px(point) for point in path], fill=(255, 220, 0), width=2)
     for frontier in world.frontiers:
@@ -228,3 +255,5 @@ def _overlay(draw, to_px, world, path, waypoint):
         x, y = to_px(waypoint.stages[-1].xz)
         draw.ellipse((x - 7, y - 7, x + 7, y + 7), outline=(220, 30, 30), width=2)
         draw.text((x + 6, y - 10), waypoint.name, fill=(220, 30, 30))
+    _filled_square(draw, to_px, start, START_COLOR)
+    _filled_square(draw, to_px, goal, GOAL_COLOR)

@@ -570,6 +570,40 @@ def _goal_waypoint():
     return point_waypoint("G", [0.0, 4.0], radius=0.3, snap_m=1.0)
 
 
+def check_endpoint_marks():
+    """Every map draw keeps a 0.5 m blue square at the start and a red one at the goal."""
+    from geonav.world import GOAL_COLOR, MARK_M, START_COLOR, World
+
+    world = World(sam3=None)
+    world.portals.grid = make_grid()
+    world.portals.pose = pose_at(-2.0, -2.0, (1.0, 0.0))
+    plain = np.asarray(world.render())
+    assert not np.any(np.all(plain == START_COLOR, axis=-1))
+    assert not np.any(np.all(plain == GOAL_COLOR, axis=-1))
+
+    # A 3D goal uses x and z, so the height in the middle must not move the mark.
+    marked = np.asarray(world.render(start=[0.0, 0.0], goal=[1.0, 9.0, 0.0]))
+    scale = 12.0 / marked.shape[0]
+    blue = np.all(marked == START_COLOR, axis=-1)
+    red = np.all(marked == GOAL_COLOR, axis=-1)
+    assert blue[320, 320]
+    assert blue[320, int(round(320 + 0.2 / scale))]
+    assert not blue[320, int(round(320 + 0.4 / scale))]
+    span = int(blue.any(axis=0).sum())
+    assert abs(span - MARK_M / scale) <= 2, span
+    goal_col = int(round(320 + 1.0 / scale))
+    assert red[320, goal_col]
+
+    far = np.asarray(world.render(start=[0.0, 0.0], goal=[20.0, 0.0, 0.0]))
+    assert np.any(np.all(far == GOAL_COLOR, axis=-1)), "a goal outside the explored map is still drawn"
+
+    world.mark_start = [0.0, 0.0]
+    world.mark_goal = [1.0, 9.0, 0.0]
+    held = np.asarray(world.render())
+    assert np.any(np.all(held == START_COLOR, axis=-1))
+    assert np.any(np.all(held == GOAL_COLOR, axis=-1))
+
+
 def check_vis_overlay():
     from geonav.loop import _draw_first_person
 
@@ -1069,6 +1103,7 @@ def main():
     check_door_choice()
     check_side_constraints()
     check_goal_stop()
+    check_endpoint_marks()
     check_vis_overlay()
     check_coarse_room_area()
     check_look_budget()
