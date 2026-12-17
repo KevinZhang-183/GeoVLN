@@ -11,16 +11,20 @@ import urllib.request
 import numpy as np
 from PIL import Image
 
+# urllib sends even 127.0.0.1 through http_proxy unless no_proxy lists it. A proxy
+# forwarded from the laptop stops answering once the laptop sleeps.
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
 
 class Sam3Client:
-    def __init__(self, url="http://127.0.0.1:8001", timeout=180):
+    def __init__(self, url="http://127.0.0.1:8001", timeout=60):
         self.url = url.rstrip("/")
         self.timeout = timeout
         self.last_error = ""
 
     def healthy(self):
         try:
-            with urllib.request.urlopen(self.url + "/health", timeout=5) as response:
+            with _DIRECT.open(self.url + "/health", timeout=5) as response:
                 body = json.loads(response.read().decode("utf-8"))
         except (OSError, urllib.error.URLError, json.JSONDecodeError, TimeoutError):
             return False
@@ -74,5 +78,5 @@ class Sam3Client:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(request, timeout=self.timeout) as response:
+        with _DIRECT.open(request, timeout=self.timeout) as response:
             return json.loads(response.read().decode("utf-8"))

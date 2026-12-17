@@ -84,7 +84,7 @@ def serve(processor, host, port, min_score, limit, log_path):
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             super().setup()
-            self.request.settimeout(180)
+            self.request.settimeout(60)
 
         def do_GET(self):
             if self.path.split("?", 1)[0] != "/health":
