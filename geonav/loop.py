@@ -8,7 +8,7 @@ import traceback
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from geonav._bootstrap import ROOT, ignore_hangup, install_habitat, redirect_stdio
 from geonav.episodes import episode_key, load_rows
@@ -184,7 +184,7 @@ def run_one(env, episode, row, args, client):
             world.mark_start = start_xz
         rgb = _rgb(observation)
         depth = _depth_meters(observation["depth"])
-        world.update(depth, pose, rgb, tick, policy.prompts())
+        world.update(depth, pose, rgb, tick, policy.prompts(), looking=spin_left > 0)
         if spin_left > 0 and look_at is None:
             look_at = agent_xz.copy()
         if world.new_traversals and mode != "goal" and not args.no_look:
@@ -504,6 +504,7 @@ def _draw_first_person(rgb, world):
     image = Image.fromarray(np.asarray(rgb)).convert("RGBA")
     width, height = image.size
     overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    placed = []
     for index, (prompt, mask, score) in enumerate(getattr(world, "frame_masks", None) or []):
         mask = np.asarray(mask, dtype=bool)
         if mask.shape[:2] != (height, width):
@@ -516,7 +517,7 @@ def _draw_first_person(rgb, world):
         overlay = Image.alpha_composite(overlay, Image.fromarray(layer))
         ys, xs = np.nonzero(mask)
         draw = ImageDraw.Draw(overlay)
-        draw.text((int(xs.min()), max(0, int(ys.min()) - 12)), f"{prompt} {score:.2f}", fill=color + (255,))
+        _draw_label(draw, int(xs.min()), max(0, int(ys.min()) - 18), f"{prompt} {score:.2f}", color, placed)
     src_h, src_w = getattr(world, "frame_shape", (height, width)) or (height, width)
     scale_x = width / max(int(src_w), 1)
     scale_y = height / max(int(src_h), 1)
@@ -525,8 +526,32 @@ def _draw_first_person(rgb, world):
         x0, y0, x1, y1 = box
         rect = (x0 * scale_x, y0 * scale_y, x1 * scale_x, y1 * scale_y)
         draw.rectangle(rect, outline=(255, 220, 0, 255), width=3)
-        draw.text((rect[0] + 4, rect[1] + 4), str(label), fill=(255, 220, 0, 255))
+        _draw_label(draw, int(rect[0] + 4), int(rect[1] + 4), str(label), (255, 220, 0), placed)
     return Image.alpha_composite(image, overlay).convert("RGB")
+
+
+def _label_font():
+    try:
+        return ImageFont.load_default(size=16)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _draw_label(draw, x, y, text, color, placed):
+    """Opaque mask color, with a contrasting stroke so the word stays readable."""
+    font = _label_font()
+    stroke = (0, 0, 0) if sum(color) > 380 else (255, 255, 255)
+    box = draw.textbbox((0, 0), text, font=font, stroke_width=2)
+    width, height = box[2] - box[0], box[3] - box[1]
+    x = max(0, x)
+    y = max(0, y)
+    for _ in range(8):
+        hit = next((item for item in placed if x < item[2] and x + width > item[0] and y < item[3] and y + height > item[1]), None)
+        if hit is None:
+            break
+        y = hit[3] + 2
+    draw.text((x, y), text, fill=color + (255,), font=font, stroke_width=2, stroke_fill=stroke + (255,))
+    placed.append((x, y, x + width, y + height))
 
 
 def _plain(metrics):

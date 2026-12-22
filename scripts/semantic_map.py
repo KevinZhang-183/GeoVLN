@@ -216,7 +216,8 @@ def pose_separated(previous, current, move_m, turn_deg):
         return True
     earlier, later = _agent_axes(previous)[0], _agent_axes(current)[0]
     turn = float(np.degrees(np.arccos(np.clip(float(np.dot(earlier, later)), -1.0, 1.0))))
-    return turn >= turn_deg
+    # A 15 degree simulator turn can come out as 14.999999999999996.
+    return turn + 1e-3 >= turn_deg
 
 
 def select_keyframes(poses, stride=None, move_m=0.5, turn_deg=30.0):

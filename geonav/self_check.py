@@ -650,6 +650,30 @@ def check_endpoint_marks():
     assert np.any(np.all(painted == DOOR_COLOR, axis=-1)), "an archway is drawn on the map"
 
 
+def check_look_sampling():
+    """A look samples SAM3 every 15 degrees; ordinary walking still waits for 30."""
+    from geonav.world import World
+
+    world = World(sam3=None)
+    start = pose_at(0.0, 0.0, (1.0, 0.0))
+    turned = pose_at(0.0, 0.0, (np.cos(np.deg2rad(15.0)), np.sin(np.deg2rad(15.0))))
+    world._last_sam_pose = start
+    assert world._due(turned, looking=True)
+    assert not world._due(turned, looking=False)
+
+
+def check_opening_depth():
+    """A window flush with the wall is rejected; an opening onto farther depth is kept."""
+    from geonav.world import opens_past_wall
+
+    depth = np.full((40, 40), 2.0, dtype=np.float32)
+    mask = np.zeros((40, 40), dtype=bool)
+    mask[8:32, 12:28] = True
+    assert not opens_past_wall(mask, depth)
+    depth[8:32, 12:28] = 4.0
+    assert opens_past_wall(mask, depth)
+
+
 def check_vis_overlay():
     from geonav.loop import _draw_first_person
 
@@ -1151,6 +1175,8 @@ def main():
     check_archway_stop()
     check_goal_stop()
     check_endpoint_marks()
+    check_look_sampling()
+    check_opening_depth()
     check_vis_overlay()
     check_coarse_room_area()
     check_look_budget()

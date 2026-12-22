@@ -62,7 +62,7 @@ class World:
     def grid(self):
         return self.portals.grid
 
-    def update(self, depth_m, pose, rgb, step, prompts):
+    def update(self, depth_m, pose, rgb, step, prompts, looking=False):
         self.frame_masks = []
         self.sam3_visual = False
         before = {track.id for track in self.portals.tracks if track.traversed}
@@ -75,7 +75,7 @@ class World:
         after = {track.id for track in self.portals.tracks if track.traversed}
         self.new_traversals = sorted(after - before)
         self._add_nodes(pose, step)
-        if prompts and self._due(pose):
+        if prompts and self._due(pose, looking):
             self._segment(rgb, depth_m, pose, step, prompts)
 
     def active_portals(self):
@@ -120,10 +120,13 @@ class World:
         )
         return image
 
-    def _due(self, pose):
+    def _due(self, pose, looking=False):
         if self._last_sam_pose is None:
             return True
-        return pose_separated(self._last_sam_pose, pose, self.key_move_m, self.key_turn_deg)
+        # A look turns 15 degrees each step. Sampling every step gives a second
+        # view of anything that stayed in sight, without a separate recheck.
+        turn = 15.0 if looking else self.key_turn_deg
+        return pose_separated(self._last_sam_pose, pose, self.key_move_m, turn)
 
     def _segment(self, rgb, depth_m, pose, step, prompts):
         if self.sam3 is None:
@@ -149,6 +152,9 @@ class World:
                             (depth_m.shape[1], depth_m.shape[0]), Image.NEAREST
                         )
                     ) > 0
+                # A window sits in the wall plane. An archway opens onto farther depth.
+                if _is_door(item["prompt"]) and not opens_past_wall(mask, depth_m):
+                    continue
                 drawn.append((item["prompt"], mask, float(score)))
                 points = mask_points(mask, depth_m, self.semantic.config)
                 self.semantic.observe_camera(item["prompt"], points, pose, score, frame)
@@ -206,6 +212,41 @@ class World:
 
 def _is_door(label):
     return bool(set(str(label).split()) & DOOR_WORDS)
+
+
+def opens_past_wall(mask, depth, gap_m=0.6):
+    """True when the mask looks through an opening instead of lying on the wall.
+
+    The wall depth is the ring just outside the mask. The opening depth is the
+    middle of the mask, so the frame itself does not hide a farther room.
+    """
+    mask = np.asarray(mask, dtype=bool)
+    depth = np.squeeze(np.asarray(depth, dtype=np.float32))
+    if mask.shape != depth.shape or not mask.any():
+        return False
+    ring = _dilate(mask, 4) & ~mask
+    wall = depth[ring & np.isfinite(depth) & (depth > 0.2)]
+    ys, xs = np.nonzero(mask)
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
+    inner = np.zeros_like(mask)
+    inner[y0 + (y1 - y0) // 4:y1 - (y1 - y0) // 4, x0 + (x1 - x0) // 4:x1 - (x1 - x0) // 4] = True
+    inside = depth[inner & mask & np.isfinite(depth) & (depth > 0.2)]
+    if wall.size < 8 or inside.size < 8:
+        return False
+    return float(np.median(inside)) >= float(np.median(wall)) + gap_m
+
+
+def _dilate(mask, radius):
+    grown = np.asarray(mask, dtype=bool).copy()
+    for _ in range(radius):
+        nxt = grown.copy()
+        nxt[1:, :] |= grown[:-1, :]
+        nxt[:-1, :] |= grown[1:, :]
+        nxt[:, 1:] |= grown[:, :-1]
+        nxt[:, :-1] |= grown[:, 1:]
+        grown = nxt
+    return grown
 
 
 def _on_obstacle(world, x, z):
