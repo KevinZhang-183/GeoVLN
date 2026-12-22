@@ -19,6 +19,8 @@ DOOR_WORDS = {"door", "doors", "doorway", "doorways", "arch", "archway"}
 MARK_M = 0.5
 START_COLOR = (30, 90, 230)
 GOAL_COLOR = (220, 30, 30)
+DOOR_COLOR = (156, 72, 196)
+DOOR_WEAK = (190, 150, 210)
 
 
 class Marker:
@@ -241,12 +243,19 @@ def _overlay(draw, to_px, world, path, waypoint, start=None, goal=None):
         draw.ellipse((x - 4, y - 4, x + 4, y + 4), outline=(0, 220, 220))
         draw.text((x + 4, y - 8), f"F{frontier.id}", fill=(0, 180, 180))
     for instance in world.semantic.instances:
-        if _is_door(instance.label) or _on_obstacle(world, instance.x, instance.z):
+        door = _is_door(instance.label)
+        # A door mask often lands on the frame. Hiding it would drop the mark the stop needs.
+        if not door and _on_obstacle(world, instance.x, instance.z):
             continue
         x, y = to_px([instance.x, instance.z])
-        radius = 5 if instance.hits >= world.semantic.config.confirm_hits else 3
-        color = (0, 180, 70) if instance.hits >= world.semantic.config.confirm_hits else (160, 160, 60)
-        draw.ellipse((x - radius, y - radius, x + radius, y + radius), outline=color, width=2)
+        confirmed = instance.hits >= world.semantic.config.confirm_hits
+        radius = 5 if confirmed else 3
+        if door:
+            color = DOOR_COLOR if confirmed else DOOR_WEAK
+            draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=color, outline=(90, 30, 120))
+        else:
+            color = (0, 180, 70) if confirmed else (160, 160, 60)
+            draw.ellipse((x - radius, y - radius, x + radius, y + radius), outline=color, width=2)
         draw.text((x + 4, y - 8), f"L{instance.id}", fill=color)
     for node in world.nodes:
         x, y = to_px(node.xz)

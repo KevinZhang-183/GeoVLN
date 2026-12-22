@@ -28,8 +28,10 @@ from extract_portals import PortalConfig, camera_xz_to_world, detect, focal_px  
 FREE = (255, 255, 255)
 OCCUPIED = (40, 40, 40)
 UNKNOWN = (160, 160, 160)
-TRAJECTORY = (0, 150, 255)
-AGENT = (230, 0, 120)
+TRAJECTORY = (0, 170, 70)
+AGENT = (255, 170, 40)
+AGENT_EDGE = (255, 255, 255)
+HEADING = (25, 25, 25)
 STATE_COLORS = {
     "candidate": (255, 140, 0),
     "confirmed": (0, 190, 0),
@@ -1252,7 +1254,7 @@ class PortalMap:
             return (float(d @ right) / scale + px / 2.0, px / 2.0 - float(d @ fwd) / scale)
 
         if len(self.trajectory) > 1:
-            draw.line([to_px(p) for p in self.trajectory], fill=TRAJECTORY, width=2)
+            draw.line([to_px(p) for p in self.trajectory], fill=TRAJECTORY, width=3, joint="curve")
         font = _load_font(16)
         hidden = self._hidden_ids()
         for tr in self.tracks:
@@ -1265,16 +1267,11 @@ class PortalMap:
             lx, ly = to_px(tr.center - tr.normal * 0.35)
             draw.text((lx - 6, ly - 8), str(tr.id), fill=color, font=font)
 
-        ax, ay = to_px(agent)
-        heading = _agent_axes(self.pose)[0]
-        hx, hy = float(heading @ right), -float(heading @ fwd)
-        size = max(6.0, 0.35 / scale)
-        tip = (ax + hx * size, ay + hy * size)
-        left = (ax - hx * size * 0.5 + hy * size * 0.5, ay - hy * size * 0.5 - hx * size * 0.5)
-        right_pt = (ax - hx * size * 0.5 - hy * size * 0.5, ay - hy * size * 0.5 + hx * size * 0.5)
-        draw.polygon([tip, left, right_pt], fill=AGENT)
         if overlay is not None:
             overlay(draw, to_px)
+        ax, ay = to_px(agent)
+        heading = _agent_axes(self.pose)[0]
+        _draw_agent(draw, ax, ay, float(heading @ right), -float(heading @ fwd), scale)
         return image
 
     def to_dict(self):
@@ -1285,6 +1282,23 @@ class PortalMap:
             "trajectory": np.round(np.array(self.trajectory), 3).tolist(),
             "tracks": [tr.to_dict() for tr in self.tracks],
         }
+
+
+def _draw_agent(draw, ax, ay, hx, hy, scale):
+    """Amber disk and a dark heading arrow, drawn above the path and the marks."""
+    radius = max(6.0, 0.16 / scale)
+    draw.ellipse((ax - radius - 1.5, ay - radius - 1.5, ax + radius + 1.5, ay + radius + 1.5), fill=AGENT_EDGE)
+    draw.ellipse((ax - radius, ay - radius, ax + radius, ay + radius), fill=AGENT)
+    length = max(16.0, 0.42 / scale)
+    tip = (ax + hx * length, ay + hy * length)
+    draw.line([(ax, ay), tip], fill=HEADING, width=3)
+    head = max(6.0, length * 0.38)
+    back = (tip[0] - hx * head, tip[1] - hy * head)
+    side = head * 0.45
+    draw.polygon(
+        [tip, (back[0] - hy * side, back[1] + hx * side), (back[0] + hy * side, back[1] - hx * side)],
+        fill=HEADING,
+    )
 
 
 def draw_labels(image, labels, portal_map):

@@ -520,6 +520,44 @@ def check_side_constraints():
     assert chosen.kind == "waypoint" and chosen.waypoint.name == "L5", chosen.reason
 
 
+def check_archway_stop():
+    """Stopping beside an archway walks to the SAM3 point, even when no doorway was detected."""
+    world = _FakeWorld(make_grid())
+    arch = Instance(8, "archway", [0.0, 5.0], 0.4, 0.95, "0001")
+    arch.hits = 3
+    arch.score_sum = 2.85
+    world.semantic.instances.append(arch)
+    parsed = {
+        "end_landmark": "archway",
+        "subtasks": [{"id": 1, "action": "stop", "landmark": "archway", "near": "", "side": ""}],
+    }
+    policy = Policy("landmark", parsed, None, allow_look=False)
+    origin = pose_at(0.0, 0.0, (0.0, 1.0))
+    decision = policy.decide(world, origin, 0)
+    assert decision.kind == "waypoint" and decision.waypoint.name == "L8", decision.reason
+    policy.note_reached(decision.waypoint)
+    done = policy.decide(world, pose_at(0.0, 4.2, (0.0, 1.0)), 1)
+    assert done.kind == "stop" and done.reason == "finished", done.reason
+
+    # A doorway the instruction only walks through still follows the portal.
+    through = _FakeWorld(make_grid())
+    gate = _Track(3, [0.0, 2.0], [0.0, 1.0], "confirmed")
+    gate.width = 1.2
+    through.portals.tracks.append(gate)
+    through.active_portals = lambda: [gate]
+    going = Policy(
+        "landmark",
+        {"end_landmark": "chair", "subtasks": [
+            {"id": 1, "action": "go_to", "landmark": "doorway", "near": "", "side": ""},
+            {"id": 2, "action": "stop", "landmark": "chair", "near": "", "side": ""},
+        ]},
+        None,
+        allow_look=False,
+    )
+    crossed = going.decide(through, origin, 0)
+    assert crossed.kind == "waypoint" and crossed.waypoint.name == "P3", crossed.reason
+
+
 def check_goal_stop():
     grid = make_grid()
     world = _FakeWorld(grid)
@@ -602,6 +640,14 @@ def check_endpoint_marks():
     held = np.asarray(world.render())
     assert np.any(np.all(held == START_COLOR, axis=-1))
     assert np.any(np.all(held == GOAL_COLOR, axis=-1))
+
+    from geonav.world import DOOR_COLOR
+
+    arch = Instance(4, "archway", [0.0, 1.0], 0.3, 0.95, "0001")
+    arch.hits = 2
+    world.semantic.instances.append(arch)
+    painted = np.asarray(world.render())
+    assert np.any(np.all(painted == DOOR_COLOR, axis=-1)), "an archway is drawn on the map"
 
 
 def check_vis_overlay():
@@ -1102,6 +1148,7 @@ def main():
     check_frontier_choice()
     check_door_choice()
     check_side_constraints()
+    check_archway_stop()
     check_goal_stop()
     check_endpoint_marks()
     check_vis_overlay()

@@ -258,7 +258,11 @@ class Policy:
             phrases.append(self.steps[-1].get("landmark") or "")
         for text in phrases:
             name = _landmark(text)
-            if not name or _place_only(name) or _is_door(name):
+            if not name or _place_only(name):
+                continue
+            # A door the agent only has to pass can stay unconfirmed. The last
+            # step that stops beside one still waits until SAM3 has seen it.
+            if _is_door(name) and not self._stop_beside(name):
                 continue
             labels = _labels(name)
             if not any(item.hits >= need and item.label in labels for item in semantic.instances):
@@ -323,6 +327,13 @@ class Policy:
             return None
         self._log(pool[0][2], portals, frontiers)
         return pool[0][2]
+
+    def _stop_beside(self, name):
+        """The last step stops beside this door, rather than walking through it."""
+        if not self.steps or self.steps[-1].get("action") != "stop":
+            return False
+        landmark = self.steps[-1].get("landmark") or ""
+        return _is_door(landmark) and (_landmark(landmark) or landmark) == (_landmark(name) or name)
 
     def _door_step(self):
         current = self._current() if self.mode == "landmark" else None
@@ -413,6 +424,10 @@ class Policy:
             return self._room_waypoint(world, pose)
         if action not in ("go_to", "stop") or not landmark:
             return None
+        if _is_door(landmark) and action == "stop":
+            found = self._best_instance(world, step, pose, final=True)
+            if found is not None:
+                return self._landmark_wp(found, world, pose, step.get("side") or "")
         if _is_door(landmark):
             door = self._door_choice(world, pose, step)
             if door is None:
@@ -487,7 +502,7 @@ class Policy:
         if current is None or current["action"] not in ("go_to", "stop"):
             return False
         landmark = current.get("landmark") or ""
-        if _place_only(landmark) or _is_door(landmark):
+        if _place_only(landmark) or (_is_door(landmark) and current["action"] != "stop"):
             return False
         if self._is_final() and self.fallback:
             return False
@@ -704,7 +719,8 @@ class Policy:
         elif action in ("go_to", "stop") and not landmark:
             return self._may_stop(pose)
         elif _is_door(landmark):
-            if not arrived.startswith("P"):
+            beside = action == "stop" and arrived.startswith("L")
+            if not beside and not arrived.startswith("P"):
                 return False
         elif not arrived.startswith("L"):
             return False
