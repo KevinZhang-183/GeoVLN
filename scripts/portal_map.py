@@ -478,6 +478,7 @@ class PortalTrack:
     state: str = "candidate"
     best: dict = None
     reject: str = ""
+    kept: bool = False
 
     @property
     def center(self):
@@ -565,10 +566,14 @@ class PortalMap:
         for i, o in enumerate(obs):
             tr = assigned.get(i)
             if tr is None:
+                tr = self._kept_opening(o)
+            if tr is None:
                 tr = self._spawn(o, step)
-            else:
+            elif not tr.kept:
                 self._merge(tr, o, step)
-            self._update_best(tr, o, step, frame)
+                self._update_best(tr, o, step, frame)
+            # A door already accepted keeps the view that passed. A later side
+            # opening at the same place is only a sighting, not a new geometry.
             labels.append((o["portal"], tr.id))
             seen.add(tr.id)
         # A gated-out or oversized detection still shows the doorway is there; it must not count as a miss.
@@ -588,9 +593,10 @@ class PortalMap:
         self.pose = pose
         self.step = step
         self._mark_geometry()
-        if self.trajectory:
-            self._check_traversal(self.trajectory[-1], agent_xz)
+        # A doorway first seen on the way back was not a track when the path
+        # crossed it. The recorded trajectory still decides that it was walked.
         self.trajectory.append(agent_xz)
+        self._mark_crossed()
         self._refresh_states()
         boxes = [(portal.box, str(track_id)) for portal, track_id in labels if getattr(portal, "box", None) is not None]
         for item in rejected:
@@ -685,6 +691,16 @@ class PortalMap:
         self.tracks.append(tr)
         return tr
 
+    def _kept_opening(self, o):
+        """The accepted door already sitting on this opening, if there is one."""
+        c = self.config
+        for tr in self.tracks:
+            if not tr.kept or tr.abandoned:
+                continue
+            if _same_opening(o["a"], o["b"], tr.a, tr.b, c.merge_dist_m, c.merge_endpoint_m, c.merge_overlap_m):
+                return tr
+        return None
+
     def _merge(self, tr, o, step):
         """Fold one detection into a track. Geometry follows the clearest full view.
 
@@ -732,7 +748,7 @@ class PortalMap:
         while merged:
             merged = False
             live = [tr for tr in self.tracks if not tr.abandoned]
-            live.sort(key=lambda tr: (tr.full, tr.best["score"] if tr.best else 0.0, tr.hits, -tr.id), reverse=True)
+            live.sort(key=lambda tr: (tr.kept, tr.full, tr.best["score"] if tr.best else 0.0, tr.hits, -tr.id), reverse=True)
             for i, keep in enumerate(live):
                 for drop in live[i + 1:]:
                     if not self._same_track_opening(keep, drop):
@@ -746,7 +762,7 @@ class PortalMap:
     def _absorb(self, keep, drop):
         drop_score = drop.best["score"] if drop.best else -1.0
         keep_score = keep.best["score"] if keep.best else -1.0
-        if drop.full and (not keep.full or drop_score > keep_score + 0.05):
+        if not keep.kept and drop.full and (not keep.full or drop_score > keep_score + 0.05):
             keep.a = drop.a.copy()
             keep.b = drop.b.copy()
             keep.normal = drop.normal.copy()
@@ -758,7 +774,7 @@ class PortalMap:
         keep.last_step = max(keep.last_step, drop.last_step)
         keep.traversed = keep.traversed or drop.traversed
         keep.weight = max(keep.weight, drop.weight)
-        if drop.best and (keep.best is None or drop.best["score"] > keep.best["score"]):
+        if not keep.kept and drop.best and (keep.best is None or drop.best["score"] > keep.best["score"]):
             keep.best = drop.best
         self._alias[drop.id] = keep.id
         self.tracks = [tr for tr in self.tracks if tr.id != drop.id]
@@ -797,6 +813,11 @@ class PortalMap:
             if col.size and float(np.median(col)) < z - c.occlusion_margin_m:
                 continue
             tr.misses += 1
+
+    def _mark_crossed(self):
+        """Mark every opening the recorded path has already walked through."""
+        for prev_xz, cur_xz in zip(self.trajectory, self.trajectory[1:]):
+            self._check_traversal(prev_xz, cur_xz)
 
     def _check_traversal(self, prev_xz, cur_xz):
         """Crossing counts unless the span is too wide or diagonal to be a door.
@@ -1133,6 +1154,8 @@ class PortalMap:
                 mid = tr.a[None, :] + np.linspace(0.3, 0.7, 5)[:, None] * (tr.b - tr.a)[None, :]
                 tr.blocked = float((self.grid.codes(mid) == 2).mean()) > c.blocked_fraction
             tr.state = self._state(tr)
+            if tr.full and not tr.reject and not tr.blocked and not tr.abandoned and tr.state != "invalid":
+                tr.kept = True
 
     def _state(self, tr):
         c = self.config

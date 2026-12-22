@@ -1043,10 +1043,37 @@ def check_portal_geometry():
     portal_map._refresh_states()
     assert door.reject == "", door.reject
     assert door.state == "candidate"
+    assert door.kept
+
+    # A later side opening must not move a door that already passed.
+    side = {
+        "a": np.array([-0.45, 0.0]),
+        "b": np.array([0.10, 0.55]),
+        "full": True,
+        "view_score": 9.0,
+        "weight": 1.0,
+        "normal": np.array([1.0, 0.0]),
+    }
+    if not door.kept:
+        portal_map._merge(door, side, 1)
+    portal_map._refresh_states()
+    assert not np.allclose(door.b, side["b"])
+    assert door.reject == "", door.reject
+    assert door.kept
 
     portal_map._check_traversal(np.array([0.0, -1.0]), np.array([0.0, 1.0]))
     portal_map._refresh_states()
     assert door.traversed and door.state == "traversed"
+
+    # Seen only after the path already crossed it: the old trajectory still counts.
+    late_map = _door_map()
+    late = _opening(9, [-0.45, 0.0], [0.45, 0.0])
+    late_map.tracks = [late]
+    late_map.trajectory = [np.array([0.0, -1.0]), np.array([0.0, 1.0]), np.array([0.0, -0.6])]
+    late_map._mark_geometry()
+    late_map._mark_crossed()
+    late_map._refresh_states()
+    assert late.traversed and late.state == "traversed"
 
     floating = _opening(2, [-0.4, -1.2], [0.4, -1.2])
     portal_map.tracks.append(floating)
