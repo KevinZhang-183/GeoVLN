@@ -751,11 +751,21 @@ def check_vis_overlay():
         ],
     }
     policy = Policy("landmark", parsed, None, allow_look=False)
-    assert _task_lines(policy) == ["now  go_to doorway left near flower pot", "next  stop chair"]
+    policy.instruction = "Walk through the doorway and stop at the chair."
+    assert _task_lines(policy) == [
+        "task  Walk through the doorway and stop at the chair.",
+        "now  go_to doorway left near flower pot",
+    ]
     policy.index = 1
-    assert _task_lines(policy) == ["now  stop chair", "next  -"]
+    assert _task_lines(policy) == [
+        "task  Walk through the doorway and stop at the chair.",
+        "now  stop chair",
+    ]
     policy.index = 2
-    assert _task_lines(policy) == ["now  finished", "next  -"]
+    assert _task_lines(policy) == [
+        "task  Walk through the doorway and stop at the chair.",
+        "now  finished",
+    ]
 
     class _Blank:
         frame_masks = []
@@ -766,7 +776,7 @@ def check_vis_overlay():
     policy.index = 0
     labeled = np.asarray(_draw_first_person(np.zeros((80, 160, 3), dtype=np.uint8), _Blank(), policy))
     assert labeled.shape == plain.shape
-    assert int(labeled[:24].sum()) > int(plain[:24].sum()), "the first-person view shows the current and next subtask"
+    assert int(labeled[:24].sum()) > int(plain[:24].sum()), "the first-person view shows the instruction and the current subtask"
 
 
 def check_coarse_room_area():

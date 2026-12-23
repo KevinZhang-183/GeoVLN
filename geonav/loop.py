@@ -152,6 +152,7 @@ def run_one(env, episode, row, args, client):
         print(f"  {episode.episode_id} 没有解析结果，这一条按 explore 走", flush=True)
         mode = "explore"
     policy = Policy(mode, parsed, goal, allow_look=not args.no_look)
+    policy.instruction = row.get("instruction") or ""
     world = World(sam3=client)
     world.mark_goal = goal
     executor = Executor()
@@ -511,7 +512,7 @@ def _save_vis(vis_dir, step, rgb, world, executor, policy, stride, force):
 
 
 def _draw_first_person(rgb, world, policy=None):
-    """RGB with this frame's SAM3 masks, door boxes, and the current and next subtask."""
+    """RGB with this frame's SAM3 masks, door boxes, the instruction, and the current subtask."""
     image = Image.fromarray(np.asarray(rgb)).convert("RGBA")
     width, height = image.size
     overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
@@ -543,18 +544,18 @@ def _draw_first_person(rgb, world, policy=None):
 
 
 def _task_lines(policy):
-    """Current subtask and the following one, or the mode when there is no plan."""
+    """The full instruction and the current subtask, or the mode when there is no plan."""
     if policy is None:
         return []
+    instruction = str(getattr(policy, "instruction", "") or "").strip() or "-"
     steps = list(getattr(policy, "steps", None) or [])
     if getattr(policy, "mode", "") != "landmark" or not steps:
-        return [f"now  {getattr(policy, 'mode', '') or '-'}", "next  -"]
-    index = int(getattr(policy, "index", 0) or 0)
-    current = steps[index] if 0 <= index < len(steps) else None
-    nxt = steps[index + 1] if 0 <= index + 1 < len(steps) else None
-    now = _subtask_phrase(current) if current is not None else "finished"
-    following = _subtask_phrase(nxt) if nxt is not None else "-"
-    return [f"now  {now}", f"next  {following}"]
+        current = getattr(policy, "mode", "") or "-"
+    else:
+        index = int(getattr(policy, "index", 0) or 0)
+        step = steps[index] if 0 <= index < len(steps) else None
+        current = _subtask_phrase(step) if step is not None else "finished"
+    return [f"task  {instruction}", f"now  {current}"]
 
 
 def _subtask_phrase(step):
