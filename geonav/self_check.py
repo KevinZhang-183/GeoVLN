@@ -426,6 +426,44 @@ def check_frontier_choice():
     assert policy.score_log and policy.score_log[-1]["chosen"] == "F2"
 
 
+def check_waypoint_scores():
+    """Each frame scores the waypoints that still exist, and drops the ones that disappeared."""
+    from geonav.world import SCORE_BEST, Marker, World, _live_scores
+
+    world = _FakeWorld(make_grid())
+    world.frontiers = [
+        Marker(1, [0.0, 1.0], area=1.6),
+        Marker(2, [0.0, 4.0], area=12.0),
+    ]
+    policy = Policy("explore", {}, None, allow_look=False)
+    pose = pose_at(0.0, 0.0, (1.0, 0.0))
+    scored = {item["name"]: item for item in policy.waypoint_scores(world, pose)}
+    assert set(scored) == {"F1", "F2"}
+    assert scored["F2"]["score"] > scored["F1"]["score"]
+    assert scored["F2"]["best"] and not scored["F1"]["best"]
+
+    world.frontiers = [world.frontiers[1]]
+    kept = policy.waypoint_scores(world, pose)
+    assert [item["name"] for item in kept] == ["F2"]
+
+    drawn = World(sam3=None)
+    drawn.portals.grid = make_grid()
+    drawn.portals.pose = pose
+    drawn.frontiers = [
+        Marker(1, [0.0, 1.5], area=2.0),
+        Marker(2, [1.5, 0.0], area=8.0),
+    ]
+    drawn.waypoint_scores = policy.waypoint_scores(drawn, pose)
+    assert {item["name"] for item in drawn.waypoint_scores} == {"F1", "F2"}
+    plain = np.asarray(drawn.render())
+    drawn.frontiers = [drawn.frontiers[1]]
+    live = _live_scores(drawn)
+    assert set(live) == {"F2"}, live
+    gone = np.asarray(drawn.render())
+    assert gone.shape == plain.shape
+    assert np.any(np.all(gone == SCORE_BEST, axis=-1)), "the remaining high score stays marked"
+
+
 def check_door_choice():
     """Door widths, and a door locked before its approach look that a side door cannot steal."""
     from geonav.policy import door_width_weight
@@ -690,6 +728,32 @@ def check_vis_overlay():
     assert tuple(pixels.shape) == (8, 8, 3)
     assert int(pixels[3, 3].sum()) > 0
     assert int(pixels[1, 1].max()) > 180
+
+    from geonav.loop import _task_lines
+
+    parsed = {
+        "subtasks": [
+            {"action": "go_to", "landmark": "doorway", "near": "flower pot", "side": "left", "along": "", "along_side": ""},
+            {"action": "stop", "landmark": "chair", "near": "", "side": "", "along": "", "along_side": ""},
+        ],
+    }
+    policy = Policy("landmark", parsed, None, allow_look=False)
+    assert _task_lines(policy) == ["now  go_to doorway left near flower pot", "next  stop chair"]
+    policy.index = 1
+    assert _task_lines(policy) == ["now  stop chair", "next  -"]
+    policy.index = 2
+    assert _task_lines(policy) == ["now  finished", "next  -"]
+
+    class _Blank:
+        frame_masks = []
+        frame_boxes = []
+        frame_shape = (80, 160)
+
+    plain = np.asarray(_draw_first_person(np.zeros((80, 160, 3), dtype=np.uint8), _Blank()))
+    policy.index = 0
+    labeled = np.asarray(_draw_first_person(np.zeros((80, 160, 3), dtype=np.uint8), _Blank(), policy))
+    assert labeled.shape == plain.shape
+    assert int(labeled[:24].sum()) > int(plain[:24].sum()), "the first-person view shows the current and next subtask"
 
 
 def check_coarse_room_area():
@@ -1197,6 +1261,7 @@ def main():
     check_landmark_policy()
     check_stop_rules()
     check_frontier_choice()
+    check_waypoint_scores()
     check_door_choice()
     check_side_constraints()
     check_archway_stop()

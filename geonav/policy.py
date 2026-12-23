@@ -587,6 +587,47 @@ class Policy:
         self._log(ranked[0][2], ranked, [])
         return ranked[0][2]
 
+    def waypoint_scores(self, world, pose):
+        """Utility of every portal and frontier that exists on this frame.
+
+        The list is rebuilt from the current map. A waypoint that is gone is
+        absent, so the next drawing pass does not keep its old score.
+        Unreachable points are omitted: they have no path length to score.
+        """
+        agent = np.asarray(pose, dtype=np.float64)[[0, 2], 3]
+        items = []
+        for track in world.active_portals():
+            scored = self._portal_utility(world, track, agent, pose)
+            if scored is None:
+                continue
+            items.append({
+                "name": f"P{track.id}",
+                "xz": np.asarray(track.center, dtype=np.float64).copy(),
+                "score": float(scored[0]),
+                "area_m2": float(scored[4]),
+                "path_m": float(scored[5]),
+            })
+        for frontier in getattr(world, "frontiers", None) or []:
+            route = None
+            if world.grid is not None:
+                route = plan(world.grid, agent, frontier.xz, snap_m=0.8)
+                if route is None:
+                    continue
+            length = _route_length(agent, route, frontier.xz)
+            area = float(getattr(frontier, "area", 0.0))
+            items.append({
+                "name": f"F{frontier.id}",
+                "xz": np.asarray(frontier.xz, dtype=np.float64).copy(),
+                "score": float(area / (length + FRONTIER_D0)),
+                "area_m2": area,
+                "path_m": length,
+            })
+        if items:
+            best = max(item["score"] for item in items)
+            for item in items:
+                item["best"] = item["score"] >= best - 1e-9
+        return items
+
     def _rank_portals(self, world, pose, restrict, side=None):
         """``(utility, align, waypoint, track, area, path)`` for each allowed reachable door, best first.
 

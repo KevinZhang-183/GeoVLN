@@ -233,7 +233,7 @@ def run_one(env, episode, row, args, client):
                 policy.allow_look = True
             if stop:
                 stop_reason = decision_reason
-                _save_vis(vis_dir, tick, rgb, world, executor, args.vis_stride, force=True)
+                _save_vis(vis_dir, tick, rgb, world, executor, policy, args.vis_stride, force=True)
                 if not env.episode_over:
                     env.step(actions["stop"])
                 break
@@ -253,6 +253,7 @@ def run_one(env, episode, row, args, client):
             rgb,
             world,
             executor,
+            policy,
             args.vis_stride,
             force=world.frontier_vis or world.sam3_visual,
         )
@@ -301,6 +302,7 @@ def run_one(env, episode, row, args, client):
     }
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "episode.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _note_waypoint_scores(world, policy)
     final = world.render(executor.path, executor.waypoint, start=start_xz, goal=goal)
     if final is not None:
         final.save(out_dir / f"map_{episode_id}_{mode}.jpg")
@@ -316,7 +318,7 @@ def run_one(env, episode, row, args, client):
         coarse.save(out_dir / f"map_coarse_{episode_id}_{mode}.jpg")
     if start_xz is not None:
         frame_step = max(tick - 1, 0) if exhausted else tick
-        _save_vis(vis_dir, frame_step, rgb, world, executor, args.vis_stride, force=True)
+        _save_vis(vis_dir, frame_step, rgb, world, executor, policy, args.vis_stride, force=True)
     video = write_vis_video(vis_dir, out_dir / vis_video_name(out_dir), fps=getattr(args, "vis_fps", 5))
     if video is not None:
         print(f"  wrote {video}", flush=True)
@@ -485,13 +487,22 @@ _MASK_COLORS = (
 )
 
 
-def _save_vis(vis_dir, step, rgb, world, executor, stride, force):
+def _note_waypoint_scores(world, policy):
+    pose = getattr(getattr(world, "portals", None), "pose", None)
+    if pose is None or policy is None:
+        world.waypoint_scores = []
+        return
+    world.waypoint_scores = policy.waypoint_scores(world, pose)
+
+
+def _save_vis(vis_dir, step, rgb, world, executor, policy, stride, force):
     if not force and step % max(1, stride) != 0:
         return
+    _note_waypoint_scores(world, policy)
     rendered = world.render(executor.path, executor.waypoint)
     if rendered is None:
         return
-    left = _draw_first_person(_rgb({"rgb": rgb}), world).resize((640, 480))
+    left = _draw_first_person(_rgb({"rgb": rgb}), world, policy).resize((640, 480))
     right = rendered.convert("RGB").resize((640, 480))
     canvas = Image.new("RGB", (1280, 480))
     canvas.paste(left, (0, 0))
@@ -499,12 +510,13 @@ def _save_vis(vis_dir, step, rgb, world, executor, stride, force):
     canvas.save(vis_dir / f"{step:04d}.jpg", quality=90)
 
 
-def _draw_first_person(rgb, world):
-    """RGB with this frame's SAM3 masks and detected door boxes."""
+def _draw_first_person(rgb, world, policy=None):
+    """RGB with this frame's SAM3 masks, door boxes, and the current and next subtask."""
     image = Image.fromarray(np.asarray(rgb)).convert("RGBA")
     width, height = image.size
     overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
     placed = []
+    _draw_tasks(overlay, _task_lines(policy), placed)
     for index, (prompt, mask, score) in enumerate(getattr(world, "frame_masks", None) or []):
         mask = np.asarray(mask, dtype=bool)
         if mask.shape[:2] != (height, width):
@@ -528,6 +540,78 @@ def _draw_first_person(rgb, world):
         draw.rectangle(rect, outline=(255, 220, 0, 255), width=3)
         _draw_label(draw, int(rect[0] + 4), int(rect[1] + 4), str(label), (255, 220, 0), placed)
     return Image.alpha_composite(image, overlay).convert("RGB")
+
+
+def _task_lines(policy):
+    """Current subtask and the following one, or the mode when there is no plan."""
+    if policy is None:
+        return []
+    steps = list(getattr(policy, "steps", None) or [])
+    if getattr(policy, "mode", "") != "landmark" or not steps:
+        return [f"now  {getattr(policy, 'mode', '') or '-'}", "next  -"]
+    index = int(getattr(policy, "index", 0) or 0)
+    current = steps[index] if 0 <= index < len(steps) else None
+    nxt = steps[index + 1] if 0 <= index + 1 < len(steps) else None
+    now = _subtask_phrase(current) if current is not None else "finished"
+    following = _subtask_phrase(nxt) if nxt is not None else "-"
+    return [f"now  {now}", f"next  {following}"]
+
+
+def _subtask_phrase(step):
+    parts = [str(step.get("action") or "").strip()]
+    landmark = str(step.get("landmark") or "").strip()
+    if landmark:
+        parts.append(landmark)
+    side = str(step.get("side") or "").strip()
+    if side:
+        parts.append(side)
+    near = str(step.get("near") or "").strip()
+    if near:
+        parts.append(f"near {near}")
+    along = str(step.get("along") or "").strip()
+    along_side = str(step.get("along_side") or "").strip()
+    if along and along_side:
+        parts.append(f"{along} on {along_side}")
+    return " ".join(part for part in parts if part) or "-"
+
+
+def _draw_tasks(overlay, lines, placed):
+    if not lines:
+        return
+    draw = ImageDraw.Draw(overlay)
+    font = _label_font()
+    width, _height = overlay.size
+    pad = 6
+    wrapped = []
+    for line in lines:
+        wrapped.extend(_wrap_text(draw, line, font, max(8, width - pad * 2)))
+    sizes = [draw.textbbox((0, 0), line, font=font, stroke_width=2) for line in wrapped]
+    heights = [box[3] - box[1] for box in sizes]
+    bar_h = pad * 2 + sum(heights) + 3 * max(0, len(wrapped) - 1)
+    draw.rectangle((0, 0, width, bar_h), fill=(0, 0, 0, 170))
+    y = pad
+    for line, box, line_h in zip(wrapped, sizes, heights):
+        draw.text((pad, y), line, fill=(255, 255, 255, 255), font=font, stroke_width=2, stroke_fill=(0, 0, 0, 255))
+        placed.append((pad, y, pad + (box[2] - box[0]), y + line_h))
+        y += line_h + 3
+
+
+def _wrap_text(draw, text, font, max_width):
+    words = str(text).split()
+    if not words:
+        return [""]
+    lines = []
+    current = words[0]
+    for word in words[1:]:
+        trial = f"{current} {word}"
+        box = draw.textbbox((0, 0), trial, font=font, stroke_width=2)
+        if box[2] - box[0] <= max_width:
+            current = trial
+        else:
+            lines.append(current)
+            current = word
+    lines.append(current)
+    return lines
 
 
 def _label_font():

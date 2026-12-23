@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFont
 
 from geonav._bootstrap import install
 
@@ -21,6 +21,10 @@ START_COLOR = (30, 90, 230)
 GOAL_COLOR = (220, 30, 30)
 DOOR_COLOR = (156, 72, 196)
 DOOR_WEAK = (190, 150, 210)
+SCORE_BEST = (220, 20, 20)
+SCORE_HIGH = (230, 110, 20)
+SCORE_MID = (200, 170, 20)
+SCORE_LOW = (110, 110, 110)
 
 
 class Marker:
@@ -54,6 +58,7 @@ class World:
         self.sam3_visual = False
         self.mark_start = None
         self.mark_goal = None
+        self.waypoint_scores = []
         self._last_sam_pose = None
         self._frontier_seq = 1
         self._node_seq = 1
@@ -279,10 +284,27 @@ def _filled_square(draw, to_px, xz, color, side_m=MARK_M):
 def _overlay(draw, to_px, world, path, waypoint, start=None, goal=None):
     if path and len(path) > 1:
         draw.line([to_px(point) for point in path], fill=(255, 220, 0), width=2)
+    scores = _live_scores(world)
+    best = max((item["score"] for item in scores.values()), default=0.0)
+    font = _score_font()
     for frontier in world.frontiers:
         x, y = to_px(frontier.xz)
+        item = scores.get(f"F{frontier.id}")
+        color = _score_color(item["score"], best) if item is not None else (0, 180, 180)
         draw.ellipse((x - 4, y - 4, x + 4, y + 4), outline=(0, 220, 220))
-        draw.text((x + 4, y - 8), f"F{frontier.id}", fill=(0, 180, 180))
+        label = f"F{frontier.id}" if item is None else f"F{frontier.id} {item['score']:.2f}"
+        _draw_score(draw, x + 4, y - 10, label, color, font)
+        if item is not None and item.get("best"):
+            draw.ellipse((x - 8, y - 8, x + 8, y + 8), outline=SCORE_BEST, width=2)
+    for track in world.active_portals():
+        item = scores.get(f"P{track.id}")
+        if item is None:
+            continue
+        x, y = to_px(item["xz"])
+        color = _score_color(item["score"], best)
+        _draw_score(draw, x + 6, y + 4, f"{item['score']:.2f}", color, font)
+        if item.get("best"):
+            draw.ellipse((x - 8, y - 8, x + 8, y + 8), outline=SCORE_BEST, width=2)
     for instance in world.semantic.instances:
         door = _is_door(instance.label)
         # A door mask often lands on the frame. Hiding it would drop the mark the stop needs.
@@ -307,3 +329,40 @@ def _overlay(draw, to_px, world, path, waypoint, start=None, goal=None):
         draw.text((x + 6, y - 10), waypoint.name, fill=(220, 30, 30))
     _filled_square(draw, to_px, start, START_COLOR)
     _filled_square(draw, to_px, goal, GOAL_COLOR)
+
+
+def _live_scores(world):
+    """Scores whose waypoint is still on this frame. Stale names are dropped."""
+    live = {f"F{frontier.id}" for frontier in world.frontiers}
+    live.update(f"P{track.id}" for track in world.active_portals())
+    found = {}
+    for item in getattr(world, "waypoint_scores", None) or []:
+        name = item.get("name")
+        if name in live and "score" in item and "xz" in item:
+            found[name] = item
+    return found
+
+
+def _score_color(score, best):
+    if best <= 1e-9:
+        return SCORE_LOW
+    ratio = float(score) / float(best)
+    if ratio >= 0.999:
+        return SCORE_BEST
+    if ratio >= 0.7:
+        return SCORE_HIGH
+    if ratio >= 0.4:
+        return SCORE_MID
+    return SCORE_LOW
+
+
+def _score_font():
+    try:
+        return ImageFont.load_default(size=14)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _draw_score(draw, x, y, text, color, font):
+    stroke = (0, 0, 0) if sum(color) > 380 else (255, 255, 255)
+    draw.text((x, y), text, fill=color, font=font, stroke_width=2, stroke_fill=stroke)
