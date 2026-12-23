@@ -25,6 +25,7 @@ SCORE_BEST = (220, 20, 20)
 SCORE_HIGH = (230, 110, 20)
 SCORE_MID = (200, 170, 20)
 SCORE_LOW = (110, 110, 110)
+SCORE_KEEP = 3
 
 
 class Marker:
@@ -284,7 +285,7 @@ def _filled_square(draw, to_px, xz, color, side_m=MARK_M):
 def _overlay(draw, to_px, world, path, waypoint, start=None, goal=None):
     if path and len(path) > 1:
         draw.line([to_px(point) for point in path], fill=(255, 220, 0), width=2)
-    scores = _live_scores(world)
+    scores = _shown_scores(world)
     best = max((item["score"] for item in scores.values()), default=0.0)
     font = _score_font()
     for frontier in world.frontiers:
@@ -341,6 +342,15 @@ def _live_scores(world):
         if name in live and "score" in item and "xz" in item:
             found[name] = item
     return found
+
+
+def _shown_scores(world):
+    """The highest scores still on this frame. At most ``SCORE_KEEP`` are drawn."""
+    ranked = sorted(
+        _live_scores(world).values(),
+        key=lambda item: (-float(item["score"]), str(item.get("name") or "")),
+    )
+    return {item["name"]: item for item in ranked[:SCORE_KEEP]}
 
 
 def _score_color(score, best):

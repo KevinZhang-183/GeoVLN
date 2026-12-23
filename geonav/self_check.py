@@ -428,7 +428,7 @@ def check_frontier_choice():
 
 def check_waypoint_scores():
     """Each frame scores the waypoints that still exist, and drops the ones that disappeared."""
-    from geonav.world import SCORE_BEST, Marker, World, _live_scores
+    from geonav.world import SCORE_BEST, Marker, World, _live_scores, _shown_scores
 
     world = _FakeWorld(make_grid())
     world.frontiers = [
@@ -462,6 +462,19 @@ def check_waypoint_scores():
     gone = np.asarray(drawn.render())
     assert gone.shape == plain.shape
     assert np.any(np.all(gone == SCORE_BEST, axis=-1)), "the remaining high score stays marked"
+
+    drawn.frontiers = [
+        Marker(1, [0.0, 1.0], area=1.6),
+        Marker(2, [0.0, 2.0], area=4.0),
+        Marker(3, [0.0, 3.0], area=8.0),
+        Marker(4, [0.0, 4.0], area=12.0),
+    ]
+    drawn.waypoint_scores = policy.waypoint_scores(drawn, pose)
+    shown = _shown_scores(drawn)
+    ranked = sorted(drawn.waypoint_scores, key=lambda item: item["score"], reverse=True)
+    assert len(ranked) == 4
+    assert set(shown) == {item["name"] for item in ranked[:3]}
+    assert ranked[-1]["name"] not in shown
 
 
 def check_door_choice():
